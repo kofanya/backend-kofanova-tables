@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import List
+from typing import List, Optional
 from sqlalchemy import String, Integer, DateTime, ForeignKey
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
  
@@ -18,6 +18,7 @@ class Table(Base):
         back_populates="table", 
         cascade="all, delete-orphan"
     )
+    owner_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)
 
 class Reservation(Base):
     __tablename__ = "reservations"
@@ -29,3 +30,13 @@ class Reservation(Base):
     guests_count: Mapped[int] = mapped_column(Integer)
 
     table: Mapped["Table"] = relationship(back_populates="reservations")
+    owner_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String, unique=True, index=True)
+    email: Mapped[str] = mapped_column(String)
+    hashed_password: Mapped[str] = mapped_column(String)
+    role: Mapped[str] = mapped_column(String, default="user")

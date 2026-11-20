@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta
 from fastapi import Depends, FastAPI, status, HTTPException,Request
-from pydantic import Field, BaseModel
+from pydantic import ConfigDict, Field, BaseModel
 from typing import Optional
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -9,7 +9,7 @@ import time
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from database import get_db
-from models import Table as DBTable, Reservation as DBReservation
+from models import Table as DBTable, Reservation as DBReservation, User as DBUser
 
 app = FastAPI()
 
@@ -42,6 +42,8 @@ class TableUpdate(BaseModel):
 
 class Table(TableCreate):
     id: int
+    owner_id: Optional[int] = None
+    model_config = ConfigDict(from_attributes=True)
 
 class ReservationCreate(BaseModel):
     guest_name: str = Field(..., min_length=1)
@@ -51,6 +53,24 @@ class ReservationCreate(BaseModel):
 class ReservationResponse(ReservationCreate):
     id: int
     table_id: int
+    owner_id: Optional[int] = None
+    model_config = ConfigDict(from_attributes=True)
+
+class UserRegister(BaseModel):
+    username: str = Field(..., min_length=1)
+    password: str = Field(..., min_length=1)
+    email: str = Field(..., min_length=3)
+
+class UserResponse(BaseModel):
+    id: int
+    username: str
+    email: str
+    role: str
+    model_config = ConfigDict(from_attributes=True)
+
+class UserLogin(BaseModel):
+    username: str
+    password: str
 
 @app.get("/health")
 def health_check():
