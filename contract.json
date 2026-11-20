@@ -26,5 +26,17 @@
     "violate": { "method": "POST", "path": "/api/tables/{id}/reservations", "body": { "guest_name": "Петров", "date_time": "2026-10-25T20:00:00", "guests_count": 2 } },
     "expect_status": 409
   },
-  "stats_path": "/api/reservations/stats"
+  "stats_path": "/api/reservations/stats",
+  "auth": {
+    "scheme": "basic",
+    "register_path": "/auth/register",
+    "login_path": "/auth/login",
+    "me_path": "/auth/me",
+    "login_field": "username",
+    "password_field": "password",
+    "token_field": "access_token",
+    "owner_field": "owner_id",
+    "register_extra": { "email": "test@example.com" },
+    "admin": { "username": "admin", "password": "admin-password" }
+  }
 }

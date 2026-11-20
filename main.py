@@ -80,17 +80,12 @@ def health_check():
 @app.post("/auth/register", status_code=status.HTTP_201_CREATED, response_model=UserResponse)
 def register(user_in: UserRegister, db: Session = Depends(get_db)):
     existing_user = db.execute(
-        select(DBUser).where(
-            or_(
-                DBUser.username == user_in.username,
-                DBUser.email == user_in.email,
-            )
-        )
+        select(DBUser).where(DBUser.username == user_in.username)
     ).scalar_one_or_none()
     if existing_user:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Пользователь с таким логином или почтой уже существует",
+            detail="Пользователь с таким логином уже существует",
         )
 
     new_user = DBUser(
