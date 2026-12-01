@@ -1,15 +1,16 @@
 from datetime import datetime, timedelta
 from fastapi import Depends, FastAPI, status, HTTPException,Request
-from pydantic import Field, BaseModel
+from pydantic import ConfigDict, Field, BaseModel
 from typing import Optional
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 import time
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, or_
 from sqlalchemy.orm import Session
 from database import get_db
-from models import Table as DBTable, Reservation as DBReservation
+from models import Table as DBTable, Reservation as DBReservation, User as DBUser
+from security import authenticate_user, create_access_token, get_current_user, hash_password
 
 app = FastAPI()
 
@@ -42,6 +43,8 @@ class TableUpdate(BaseModel):
 
 class Table(TableCreate):
     id: int
+    owner_id: Optional[int] = None
+    model_config = ConfigDict(from_attributes=True)
 
 class ReservationCreate(BaseModel):
     guest_name: str = Field(..., min_length=1)
@@ -51,18 +54,74 @@ class ReservationCreate(BaseModel):
 class ReservationResponse(ReservationCreate):
     id: int
     table_id: int
+    owner_id: Optional[int] = None
+    model_config = ConfigDict(from_attributes=True)
+
+class UserRegister(BaseModel):
+    username: str = Field(..., min_length=1)
+    password: str = Field(..., min_length=1)
+    email: str = Field(..., min_length=3)
+
+class UserResponse(BaseModel):
+    id: int
+    username: str
+    email: str
+    role: str
+    model_config = ConfigDict(from_attributes=True)
+
+class UserLogin(BaseModel):
+    username: str
+    password: str
 
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
 
+@app.post("/auth/register", status_code=status.HTTP_201_CREATED, response_model=UserResponse)
+def register(user_in: UserRegister, db: Session = Depends(get_db)):
+    existing_user = db.execute(
+        select(DBUser).where(DBUser.username == user_in.username)
+    ).scalar_one_or_none()
+    if existing_user:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Пользователь с таким логином уже существует",
+        )
+
+    new_user = DBUser(
+        username=user_in.username,
+        email=user_in.email,
+        hashed_password=hash_password(user_in.password),
+        role="user",
+    )
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+    return new_user
+
+@app.post("/auth/login")
+def login(credentials: UserLogin, db: Session = Depends(get_db)):
+    user = authenticate_user(credentials.username, credentials.password, db)
+    token = create_access_token(user.id, user.username)
+    return {"access_token": token, "token_type": "bearer"}
+
+
+@app.get("/auth/me", response_model=UserResponse)
+def get_me(current_user: DBUser = Depends(get_current_user)):
+    return current_user
+
 # Создать новый столик
 @app.post("/api/tables", status_code=status.HTTP_201_CREATED, response_model=Table)
-def create_table(table_in: TableCreate, db: Session = Depends(get_db)):
+def create_table(
+    table_in: TableCreate, 
+    db: Session = Depends(get_db),
+    current_user: DBUser = Depends(get_current_user), 
+):
     new_table = DBTable(
         number=table_in.number,
         capacity=table_in.capacity,
-        zone=table_in.zone
+        zone=table_in.zone,
+        owner_id=current_user.id,
     )
     db.add(new_table)
     db.commit()
@@ -97,27 +156,48 @@ def get_tables(
 def get_table(table_id: int, db: Session = Depends(get_db)):
     db_table = db.get(DBTable, table_id)
     if not db_table:
-        raise HTTPException(status_code=404, detail="Table not found")
+        raise HTTPException(status_code=404, detail="Столик не найден")
     return db_table
 
 #удалить столик
 @app.delete("/api/tables/{table_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_table(table_id: int, db: Session = Depends(get_db)):
+def delete_table(
+    table_id: int, 
+    db: Session = Depends(get_db),
+    current_user: DBUser = Depends(get_current_user),
+):
     db_table = db.get(DBTable, table_id)
     if not db_table:
-        raise HTTPException(status_code=404, detail="Table not found")
+        raise HTTPException(status_code=404, detail="Столик не найден")
+
+    if db_table.owner_id != current_user.id and current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Нет прав на удаление чужого столика",
+        )
+    
     db.delete(db_table)
     db.commit()
 
 #обновить информацию о столике
 @app.patch("/api/tables/{table_id}", response_model=Table)
-def update_table(table_id: int, table_in: TableUpdate, db: Session = Depends(get_db)):
+def update_table(
+    table_id: int, 
+    table_in: TableUpdate, 
+    db: Session = Depends(get_db),
+    current_user: DBUser = Depends(get_current_user),
+):
     db_table = db.get(DBTable, table_id)
     if not db_table:
-        raise HTTPException(status_code=404, detail="Table not found")
+        raise HTTPException(status_code=404, detail="Столик не найден")
+
+    if db_table.owner_id != current_user.id and current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Нет прав на изменение чужого столика",
+        )
     
     update_data = table_in.model_dump(exclude_unset=True)
-    
     for key, value in update_data.items():
         setattr(db_table, key, value)
         
@@ -130,7 +210,7 @@ def update_table(table_id: int, table_in: TableUpdate, db: Session = Depends(get
 def get_table_reservations(table_id: int, db: Session = Depends(get_db)):
     db_table = db.get(DBTable, table_id)
     if not db_table:
-        raise HTTPException(status_code=404, detail="Table not found")
+        raise HTTPException(status_code=404, detail="Столик не найден")
     
     stmt = select(DBReservation).where(DBReservation.table_id == table_id)
     result = db.execute(stmt).scalars().all()
@@ -139,10 +219,15 @@ def get_table_reservations(table_id: int, db: Session = Depends(get_db)):
 
 #создание брони на столик с проверкой вместимости и пересечения времени
 @app.post("/api/tables/{table_id}/reservations", status_code=status.HTTP_201_CREATED, response_model=ReservationResponse)
-def create_reservation(table_id: int, reservation_in: ReservationCreate, db: Session = Depends(get_db)):
+def create_reservation(
+    table_id: int, 
+    reservation_in: ReservationCreate, 
+    db: Session = Depends(get_db),
+    current_user: DBUser = Depends(get_current_user),
+):
     db_table = db.get(DBTable, table_id)
     if not db_table:
-        raise HTTPException(status_code=404, detail="Table not found")
+        raise HTTPException(status_code=404, detail="Столик не найден")
     
     if reservation_in.guests_count > db_table.capacity:
         raise HTTPException(
@@ -172,23 +257,33 @@ def create_reservation(table_id: int, reservation_in: ReservationCreate, db: Ses
         table_id=table_id,
         guest_name=reservation_in.guest_name,
         date_time=reservation_in.date_time,
-        guests_count=reservation_in.guests_count
+        guests_count=reservation_in.guests_count,
+        owner_id=current_user.id,
     )
 
     db.add(new_reservation)
     db.commit()
     db.refresh(new_reservation)
-    
     return new_reservation
 
 # Удалить бронь по её ID
 @app.delete("/api/reservations/{reservation_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_reservation(reservation_id: int, db: Session = Depends(get_db)):
+def delete_reservation(
+    reservation_id: int, 
+    db: Session = Depends(get_db),
+    current_user: DBUser = Depends(get_current_user),
+):
     db_reservation = db.get(DBReservation, reservation_id)
     
     if not db_reservation:
-        raise HTTPException(status_code=404, detail="Reservation not found")
+        raise HTTPException(status_code=404, detail="Бронь не найдена")
 
+    if db_reservation.owner_id != current_user.id and current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Нет прав на удаление чужой брони",
+        )
+    
     db.delete(db_reservation)
     db.commit()
 
