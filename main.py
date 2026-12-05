@@ -1,18 +1,48 @@
 from datetime import datetime, timedelta
-from fastapi import Depends, FastAPI, status, HTTPException,Request
-from pydantic import ConfigDict, Field, BaseModel
 from typing import Optional
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
 import time
 
-from sqlalchemy import func, select, or_
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+
 from database import get_db
-from models import Table as DBTable, Reservation as DBReservation, User as DBUser
-from security import authenticate_user, create_access_token, get_current_user, hash_password
+from models import Reservation as DBReservation, Table as DBTable, User as DBUser
+from security import (
+    COOKIE_SECURE,
+    CSRF_COOKIE_NAME,
+    SESSION_COOKIE_NAME,
+    authenticate_user,
+    create_access_token,
+    generate_csrf_token,
+    get_current_user,
+    hash_password,
+    verify_csrf,
+)
 
 app = FastAPI()
+
+origins = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
 
 @app.middleware("http")
 async def log_requests(request: Request, call_next):
@@ -73,6 +103,10 @@ class UserLogin(BaseModel):
     username: str
     password: str
 
+class SessionResponse(BaseModel):
+    user: UserResponse
+    csrf_token: str
+
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
@@ -104,6 +138,43 @@ def login(credentials: UserLogin, db: Session = Depends(get_db)):
     user = authenticate_user(credentials.username, credentials.password, db)
     token = create_access_token(user.id, user.username)
     return {"access_token": token, "token_type": "bearer"}
+
+@app.post("/auth/session", response_model=SessionResponse)
+def login_session(
+    credentials: UserLogin,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    user = authenticate_user(credentials.username, credentials.password, db)
+    token = create_access_token(user.id, user.username)
+    csrf_token = generate_csrf_token()
+
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=COOKIE_SECURE,
+        path="/",
+    )
+    response.set_cookie(
+        key=CSRF_COOKIE_NAME,
+        value=csrf_token,
+        httponly=False,
+        samesite="lax",
+        secure=COOKIE_SECURE,
+        path="/",
+    )
+
+    return {"user": user, "csrf_token": csrf_token}
+
+
+@app.post("/auth/logout")
+def logout_session(request: Request, response: Response):
+    verify_csrf(request)
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/", samesite="lax")
+    response.delete_cookie(key=CSRF_COOKIE_NAME, path="/", samesite="lax")
+    return {"status": "logged_out"}
 
 
 @app.get("/auth/me", response_model=UserResponse)
