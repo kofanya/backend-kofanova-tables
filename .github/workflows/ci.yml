@@ -58,8 +58,11 @@ jobs:
       - name: Run Alembic migrations
         run: alembic upgrade head
 
+      
       - name: Run API smoke tests (401, 404, 201)
-        run: pytest -v tests/test_api_smoke.py
+        env:
+          PYTHONPATH: .
+        run: python -m pytest -v tests/test_api_smoke.py
 
       - name: Build Docker images
         run: |
