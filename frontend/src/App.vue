@@ -7,7 +7,7 @@ import TableList from "./components/TableList.vue";
 import CreateTablePage from "./components/CreateTablePage.vue";
 import TableDetailsPage from "./components/TableDetailsPage.vue";
 
-const API_URL = "http://localhost:8000";
+const API_URL = import.meta.env.VITE_API_URL ?? "";
 const isAdmin = computed(() => currentUser.value?.role === "admin");
 const activeView = ref("tables");
 const selectedTableId = ref(null);
