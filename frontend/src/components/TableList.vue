@@ -42,12 +42,8 @@ function getCsrfToken() {
   return match ? decodeURIComponent(match.split("=")[1]) : "";
 }
 
-function isTableOwner(table) {
-  if (!props.canModify || !props.currentUser) return false;
-  return (
-    table.owner_id === props.currentUser.id ||
-    props.currentUser.role === "admin"
-  );
+function isTableOwner() {
+  return Boolean(props.canModify && props.currentUser?.role === "admin");
 }
 
 function parseApiError(status, data, fallbackText) {

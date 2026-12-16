@@ -22,7 +22,11 @@
             </li>
 
             <template v-if="currentUser">
-              <button type="button" class="nav-link" :class="{ 'is-active': activeView === 'create-table' }" @click="navigate('create-table')">Создать столик</button>
+              <li v-if="isAdmin">
+              <button type="button" class="nav-link" :class="{ 'is-active': activeView === 'create-table' }" @click="navigate('create-table')">
+                Создать столик
+              </button>
+            </li>
               <li class="user-greeting">
                 Привет, {{ currentUser.username }}!
               </li>
@@ -88,6 +92,10 @@ defineProps({
   currentUser: {
     type: Object,
     default: null,
+  },
+  isAdmin: {
+    type: Boolean,
+    default: false,
   },
 })
 

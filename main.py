@@ -188,6 +188,11 @@ def create_table(
     db: Session = Depends(get_db),
     current_user: DBUser = Depends(get_current_user), 
 ):
+    if current_user.role != "admin":
+            raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Только администратор может создавать столики",
+    )
     new_table = DBTable(
         number=table_in.number,
         capacity=table_in.capacity,
@@ -241,10 +246,10 @@ def delete_table(
     if not db_table:
         raise HTTPException(status_code=404, detail="Столик не найден")
 
-    if db_table.owner_id != current_user.id and current_user.role != "admin":
+    if current_user.role != "admin":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Нет прав на удаление чужого столика",
+            detail="Нет прав на удаление столика",
         )
     
     db.delete(db_table)
@@ -262,10 +267,10 @@ def update_table(
     if not db_table:
         raise HTTPException(status_code=404, detail="Столик не найден")
 
-    if db_table.owner_id != current_user.id and current_user.role != "admin":
+    if current_user.role != "admin":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Нет прав на изменение чужого столика",
+            detail="Нет прав на изменение столика",
         )
     
     update_data = table_in.model_dump(exclude_unset=True)

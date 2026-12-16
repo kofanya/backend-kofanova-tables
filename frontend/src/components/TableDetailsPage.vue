@@ -39,7 +39,7 @@
               type="text"
               v-model="bookingForm.guest_name"
               class="form-control"
-              placeholder="Например, Анна"
+              placeholder="Например, Иван"
               :disabled="!canModify || creatingBooking"
               required
             />
@@ -92,9 +92,23 @@
 
       <ul v-else class="reservations-list">
         <li v-for="item in reservations" :key="item.id" class="reservation-item">
-          <div class="reservation-guest">Гость: {{ item.guest_name }}</div>
-          <div class="reservation-meta">
-            Время: {{ formatDateTime(item.date_time) }} · Гостей: {{ item.guests_count }} чел.
+          <div class="reservation-row">
+            <div class="reservation-info">
+              <div class="reservation-guest">Гость: {{ item.guest_name }}</div>
+              <div class="reservation-meta">
+                Время: {{ formatDateTime(item.date_time) }} · Гостей: {{ item.guests_count }} чел.
+              </div>
+            </div>
+
+            <button
+              v-if="isReservationOwner(item)"
+              type="button"
+              class="delete-btn"
+              :disabled="deletingReservationId === item.id"
+              @click="handleDeleteReservation(item.id)"
+            >
+              {{ deletingReservationId === item.id ? "Удаление..." : "Удалить" }}
+            </button>
           </div>
         </li>
       </ul>
@@ -122,6 +136,10 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  currentUser: {
+    type: Object,
+    default: null,
+  },
 });
 
 defineEmits(["back"]);
@@ -131,6 +149,7 @@ const reservations = ref([]);
 const loadingTable = ref(false);
 const loadingReservations = ref(false);
 const creatingBooking = ref(false);
+const deletingReservationId = ref(null);
 const errorMessage = ref("");
 const bookingSuccess = ref("");
 
@@ -146,6 +165,14 @@ function getCsrfToken() {
     .split("; ")
     .find((row) => row.startsWith("csrf_token="));
   return match ? decodeURIComponent(match.split("=")[1]) : "";
+}
+
+function isReservationOwner(reservation) {
+  if (!props.canModify || !props.currentUser) return false;
+  return (
+    reservation.owner_id === props.currentUser.id ||
+    props.currentUser.role === "admin"
+  );
 }
 
 function parseApiError(status, data, fallbackText) {
@@ -175,6 +202,7 @@ function formatDateTime(value) {
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
+    hour12: false,
   });
 }
 
@@ -256,8 +284,6 @@ async function handleCreateReservation() {
       headers["X-CSRF-Token"] = csrf;
     }
 
-    const dateTimeValue = bookingForm.value.date_time;
-
     const res = await fetch(
       `${props.apiUrl}/api/tables/${props.tableId}/reservations`,
       {
@@ -266,7 +292,7 @@ async function handleCreateReservation() {
         credentials: "include",
         body: JSON.stringify({
           guest_name: bookingForm.value.guest_name.trim(),
-          date_time: isoDateTime,
+          date_time: bookingForm.value.date_time,
           guests_count: Number(bookingForm.value.guests_count),
         }),
       }
@@ -291,6 +317,53 @@ async function handleCreateReservation() {
     errorMessage.value = "Ошибка сети при создании брони.";
   } finally {
     creatingBooking.value = false;
+  }
+}
+
+async function handleDeleteReservation(reservationId) {
+  errorMessage.value = "";
+  bookingSuccess.value = "";
+
+  if (!props.canModify) {
+    errorMessage.value = "Чтобы удалить бронь, сначала войдите в аккаунт.";
+    return;
+  }
+
+  deletingReservationId.value = reservationId;
+  const csrf = getCsrfToken();
+
+  try {
+    const headers = {};
+    if (csrf) {
+      headers["X-CSRF-Token"] = csrf;
+    }
+
+    const res = await fetch(
+      `${props.apiUrl}/api/reservations/${reservationId}`,
+      {
+        method: "DELETE",
+        headers,
+        credentials: "include",
+      }
+    );
+
+    if (!res.ok) {
+      let data = null;
+      try {
+        data = await res.json();
+      } catch {
+        data = null;
+      }
+      errorMessage.value = parseApiError(res.status, data, "Не удалось удалить бронь.");
+      return;
+    }
+
+    reservations.value = reservations.value.filter((item) => item.id !== reservationId);
+    bookingSuccess.value = "Бронь удалена.";
+  } catch {
+    errorMessage.value = "Ошибка сети при удалении брони.";
+  } finally {
+    deletingReservationId.value = null;
   }
 }
 
@@ -415,6 +488,14 @@ onMounted(async () => {
   border: 1px solid #e2e8f0;
 }
 
+.reservation-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
 .reservation-guest {
   font-weight: 700;
   font-size: 16px;
@@ -425,6 +506,29 @@ onMounted(async () => {
 .reservation-meta {
   font-size: 14px;
   color: #64748b;
+}
+
+.delete-btn {
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  font-family: inherit;
+  border-radius: 10px;
+  cursor: pointer;
+  color: #dc2626;
+  background: #fff5f5;
+  border: 1px solid #fecaca;
+  transition: all 0.18s ease;
+}
+
+.delete-btn:hover:not(:disabled) {
+  background: #fee2e2;
+  border-color: #fca5a5;
+}
+
+.delete-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
 }
 
 .info-text,

@@ -8,7 +8,7 @@ import CreateTablePage from "./components/CreateTablePage.vue";
 import TableDetailsPage from "./components/TableDetailsPage.vue";
 
 const API_URL = "http://localhost:8000";
-
+const isAdmin = computed(() => currentUser.value?.role === "admin");
 const activeView = ref("tables");
 const selectedTableId = ref(null);
 const errorMessage = ref("");
@@ -91,6 +91,7 @@ onMounted(() => {
     <AppHeader
       :active-view="activeView"
       :current-user="currentUser"
+      :is-admin="isAdmin"
       @navigate="activeView = $event"
       @logout="handleLogout"
     />
@@ -117,7 +118,7 @@ onMounted(() => {
         v-if="activeView === 'create-table'"
         :api-url="API_URL"
         :csrf-token="csrfToken"
-        :can-modify="isAuthenticated"
+        :can-modify="isAdmin"
         @created="activeView = 'tables'"
         @back="activeView = 'tables'"
       />
@@ -128,6 +129,7 @@ onMounted(() => {
         :table-id="selectedTableId"
         :csrf-token="csrfToken"
         :can-modify="isAuthenticated"
+        :current-user="currentUser"
         @back="activeView = 'tables'"
       />
 
@@ -135,7 +137,7 @@ onMounted(() => {
         v-else
         :api-url="API_URL"
         :csrf-token="csrfToken"
-        :can-modify="isAuthenticated"
+        :can-modify="isAdmin"
         :current-user="currentUser"
         @error="errorMessage = $event"
         @select-table="handleSelectTable"
