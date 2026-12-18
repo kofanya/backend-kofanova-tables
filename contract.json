@@ -38,5 +38,7 @@
     "owner_field": "owner_id",
     "register_extra": { "email": "test@example.com" },
     "admin": { "username": "admin", "password": "admin-password" }
-  }
+  },
+  "frontend_url": "http://localhost:5173",
+  "cookie": { "login_path": "/auth/session" }
 }
