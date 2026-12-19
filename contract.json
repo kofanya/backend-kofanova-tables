@@ -9,7 +9,6 @@
     { "body": { "zone": "" }, "field": "zone" }
   ],
   "filter": { "param": "zone", "value": "Зал", "other": "Окно" },
-  
   "text_field": "number",
   "search": { "param": "q", "field": "number" },
   "child": {
@@ -21,9 +20,17 @@
     "description": "Брони одного столика не пересекаются во времени",
     "parent": { "capacity": 4 },
     "setup": [
-      { "method": "POST", "path": "/api/tables/{id}/reservations", "body": { "guest_name": "Иванов", "date_time": "2026-10-25T19:00:00", "guests_count": 2 } }
+      {
+        "method": "POST",
+        "path": "/api/tables/{id}/reservations",
+        "body": { "guest_name": "Иванов", "date_time": "2026-10-25T19:00:00", "guests_count": 2 }
+      }
     ],
-    "violate": { "method": "POST", "path": "/api/tables/{id}/reservations", "body": { "guest_name": "Петров", "date_time": "2026-10-25T20:00:00", "guests_count": 2 } },
+    "violate": {
+      "method": "POST",
+      "path": "/api/tables/{id}/reservations",
+      "body": { "guest_name": "Петров", "date_time": "2026-10-25T20:00:00", "guests_count": 2 }
+    },
     "expect_status": 409
   },
   "stats_path": "/api/reservations/stats",
@@ -40,5 +47,29 @@
     "admin": { "username": "admin", "password": "admin-password" }
   },
   "frontend_url": "http://localhost:5173",
-  "cookie": { "login_path": "/auth/session" }
+  "cookie": { "login_path": "/auth/session" },
+  "compose_service": "backend",
+  "second_service": {
+    "name": "reports",
+    "trigger": {
+      "method": "POST",
+      "path": "/api/tables/{id}/reservations",
+      "body": { "guest_name": "Иванов", "date_time": "2026-10-25T19:00:00", "guests_count": 2 }
+    },
+    "expect_when_down": [502, 503, 504]
+  },
+  "proxy_url": "http://localhost:8080",
+  "cache": {
+    "path": "/api/reservations/stats",
+    "header": "X-Cache"
+  },
+  "broker": {
+    "consumer": "notifier",
+    "trigger": {
+      "method": "POST",
+      "path": "/api/tables/{id}/reservations",
+      "body": { "guest_name": "bc-{tag}", "date_time": "2026-10-25T19:00:00", "guests_count": 2 }
+    }
+  },
+  "public_url": null
 }

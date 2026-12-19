@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, lab-5]
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+
+    env:
+      DATABASE_URL: postgresql+psycopg://app:app@127.0.0.1:5432/app
+      REDIS_URL: redis://127.0.0.1:6379/0
+      REPORTS_SERVICE_URL: http://127.0.0.1:8001
+      SECRET_KEY: ci-test-secret-key
+      ALGORITHM: HS256
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: app
+          POSTGRES_USER: app
+          POSTGRES_PASSWORD: app
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest httpx
+
+      - name: Run Alembic migrations
+        run: alembic upgrade head
+
+      
+      - name: Run API smoke tests (401, 404, 201)
+        env:
+          PYTHONPATH: .
+        run: python -m pytest -v tests/test_api_smoke.py
+
+      - name: Build Docker images
+        run: |
+          docker build -t tables-backend:ci .
+          docker build -t tables-frontend:ci ./frontend
+          docker build -t tables-reports:ci ./reports
+          docker build -t tables-notifier:ci ./notifier

@@ -3,15 +3,9 @@
     <h1 class="title">Новый столик</h1>
 
     <form @submit.prevent="handleCreate" class="create-form">
-      <div class="top-row">
-        <span class="subtitle">Заполните параметры столика</span>
-        <button type="button" class="back-btn" @click="$emit('back')">
-          ← К списку
-        </button>
-      </div>
 
       <p v-if="!canModify" class="info-box">
-        Чтобы создать столик, войдите в аккаунт через раздел «Вход».
+        Чтобы создать столик, войдите в аккаунт.
       </p>
 
       <p v-if="errorMessage" class="error-box" role="alert">

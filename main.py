@@ -1,12 +1,17 @@
 from datetime import datetime, timedelta
-from typing import Optional
+import json
+import os
 import time
+from typing import Optional
+import urllib.error
+import urllib.request
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
+import redis
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -26,9 +31,18 @@ from security import (
 
 app = FastAPI()
 
+REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/0")
+BROKER_CHANNEL = os.getenv("BROKER_CHANNEL", "reservations.events")
+CACHE_TTL_SECONDS = int(os.getenv("REDIS_CACHE_TTL_SECONDS", "60"))
+REPORTS_SERVICE_URL = os.getenv("REPORTS_SERVICE_URL", "http://reports:8001")
+REPORTS_TIMEOUT_SECONDS = float(os.getenv("REPORTS_TIMEOUT_SECONDS", "3.0"))
+STATS_CACHE_KEY = "stats:reservations:by_day"
+
 origins = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
+    "http://localhost:8080",
+    "http://127.0.0.1:8080",
 ]
 
 app.add_middleware(
@@ -38,19 +52,70 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def get_redis_client() -> Optional[redis.Redis]:
+    try:
+        return redis.Redis.from_url(REDIS_URL, decode_responses=True)
+    except Exception:
+        return None
+
+
+def invalidate_stats_cache() -> None:
+    client = get_redis_client()
+    if client is None:
+        return
+    try:
+        client.delete(STATS_CACHE_KEY)
+    except Exception:
+        pass
+
+
+def publish_reservation_event(payload: dict) -> None:
+    client = get_redis_client()
+    if client is None:
+        return
+    try:
+        client.publish(BROKER_CHANNEL, json.dumps(payload, ensure_ascii=False))
+    except Exception:
+        pass
+
+
+def notify_reports_service(payload: dict) -> None:
+    url = f"{REPORTS_SERVICE_URL.rstrip('/')}/reports/reservations"
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=REPORTS_TIMEOUT_SECONDS) as resp:
+            if resp.status >= 500:
+                raise RuntimeError(f"reports status {resp.status}")
+    except (urllib.error.URLError, TimeoutError, RuntimeError) as exc:
+        raise RuntimeError(f"reports unavailable: {exc}") from exc
+
+
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     return response
 
+
 @app.middleware("http")
 async def log_requests(request: Request, call_next):
     start_time = time.time()
     response = await call_next(request)
     process_time_ms = (time.time() - start_time) * 1000
-    print(f"{request.method} {request.url.path} {response.status_code} {process_time_ms:.1f}ms")
+    print(
+        f"{request.method} {request.url.path} {response.status_code} {process_time_ms:.1f}ms",
+        flush=True,
+    )
     return response
+
 
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
@@ -58,28 +123,33 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     field_name = error["loc"][-1] if error["loc"] else "body"
     return JSONResponse(
         status_code=400,
-        content={"error": error["msg"], "field": str(field_name)}
+        content={"error": error["msg"], "field": str(field_name)},
     )
+
 
 class TableCreate(BaseModel):
     number: str = Field(..., min_length=1)
     capacity: int = Field(..., gt=0)
     zone: str = Field(..., min_length=1)
 
+
 class TableUpdate(BaseModel):
     number: Optional[str] = Field(None, min_length=1)
     capacity: Optional[int] = Field(None, gt=0)
     zone: Optional[str] = Field(None, min_length=1)
+
 
 class Table(TableCreate):
     id: int
     owner_id: Optional[int] = None
     model_config = ConfigDict(from_attributes=True)
 
+
 class ReservationCreate(BaseModel):
     guest_name: str = Field(..., min_length=1)
-    date_time: datetime 
+    date_time: datetime
     guests_count: int = Field(..., gt=0)
+
 
 class ReservationResponse(ReservationCreate):
     id: int
@@ -87,10 +157,12 @@ class ReservationResponse(ReservationCreate):
     owner_id: Optional[int] = None
     model_config = ConfigDict(from_attributes=True)
 
+
 class UserRegister(BaseModel):
     username: str = Field(..., min_length=1)
     password: str = Field(..., min_length=1)
     email: str = Field(..., min_length=3)
+
 
 class UserResponse(BaseModel):
     id: int
@@ -99,17 +171,21 @@ class UserResponse(BaseModel):
     role: str
     model_config = ConfigDict(from_attributes=True)
 
+
 class UserLogin(BaseModel):
     username: str
     password: str
+
 
 class SessionResponse(BaseModel):
     user: UserResponse
     csrf_token: str
 
+
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
+
 
 @app.post("/auth/register", status_code=status.HTTP_201_CREATED, response_model=UserResponse)
 def register(user_in: UserRegister, db: Session = Depends(get_db)):
@@ -133,11 +209,13 @@ def register(user_in: UserRegister, db: Session = Depends(get_db)):
     db.refresh(new_user)
     return new_user
 
+
 @app.post("/auth/login")
 def login(credentials: UserLogin, db: Session = Depends(get_db)):
     user = authenticate_user(credentials.username, credentials.password, db)
     token = create_access_token(user.id, user.username)
     return {"access_token": token, "token_type": "bearer"}
+
 
 @app.post("/auth/session", response_model=SessionResponse)
 def login_session(
@@ -181,18 +259,18 @@ def logout_session(request: Request, response: Response):
 def get_me(current_user: DBUser = Depends(get_current_user)):
     return current_user
 
-# Создать новый столик
+
 @app.post("/api/tables", status_code=status.HTTP_201_CREATED, response_model=Table)
 def create_table(
-    table_in: TableCreate, 
+    table_in: TableCreate,
     db: Session = Depends(get_db),
-    current_user: DBUser = Depends(get_current_user), 
+    current_user: DBUser = Depends(get_current_user),
 ):
     if current_user.role != "admin":
-            raise HTTPException(
+        raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Только администратор может создавать столики",
-    )
+        )
     new_table = DBTable(
         number=table_in.number,
         capacity=table_in.capacity,
@@ -201,18 +279,18 @@ def create_table(
     )
     db.add(new_table)
     db.commit()
-    db.refresh(new_table) 
+    db.refresh(new_table)
     return new_table
 
-# Получить список столиков с возможностью фильтрации по зоне, вместимости и поиском по номеру
+
 @app.get("/api/tables", response_model=list[Table])
 def get_tables(
-    limit: int = 10, 
-    offset: int = 0, 
-    zone: Optional[str] = None, 
-    capacity: Optional[int] = None, 
-    q: Optional[str] = None, 
-    db: Session = Depends(get_db)
+    limit: int = 10,
+    offset: int = 0,
+    zone: Optional[str] = None,
+    capacity: Optional[int] = None,
+    q: Optional[str] = None,
+    db: Session = Depends(get_db),
 ):
     stmt = select(DBTable)
 
@@ -227,7 +305,7 @@ def get_tables(
     result = db.execute(stmt).scalars().all()
     return result
 
-# Получить информацию о конкретном столике
+
 @app.get("/api/tables/{table_id}", response_model=Table)
 def get_table(table_id: int, db: Session = Depends(get_db)):
     db_table = db.get(DBTable, table_id)
@@ -235,10 +313,10 @@ def get_table(table_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Столик не найден")
     return db_table
 
-#удалить столик
+
 @app.delete("/api/tables/{table_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_table(
-    table_id: int, 
+    table_id: int,
     db: Session = Depends(get_db),
     current_user: DBUser = Depends(get_current_user),
 ):
@@ -251,15 +329,16 @@ def delete_table(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Нет прав на удаление столика",
         )
-    
+
     db.delete(db_table)
     db.commit()
+    invalidate_stats_cache()
 
-#обновить информацию о столике
+
 @app.patch("/api/tables/{table_id}", response_model=Table)
 def update_table(
-    table_id: int, 
-    table_in: TableUpdate, 
+    table_id: int,
+    table_in: TableUpdate,
     db: Session = Depends(get_db),
     current_user: DBUser = Depends(get_current_user),
 ):
@@ -272,45 +351,44 @@ def update_table(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Нет прав на изменение столика",
         )
-    
+
     update_data = table_in.model_dump(exclude_unset=True)
     for key, value in update_data.items():
         setattr(db_table, key, value)
-        
+
     db.commit()
     db.refresh(db_table)
     return db_table
 
-# Получить все брони для конкретного столика
+
 @app.get("/api/tables/{table_id}/reservations", response_model=list[ReservationResponse])
 def get_table_reservations(table_id: int, db: Session = Depends(get_db)):
     db_table = db.get(DBTable, table_id)
     if not db_table:
         raise HTTPException(status_code=404, detail="Столик не найден")
-    
+
     stmt = select(DBReservation).where(DBReservation.table_id == table_id)
     result = db.execute(stmt).scalars().all()
-    
     return result
 
-#создание брони на столик с проверкой вместимости и пересечения времени
+
 @app.post("/api/tables/{table_id}/reservations", status_code=status.HTTP_201_CREATED, response_model=ReservationResponse)
 def create_reservation(
-    table_id: int, 
-    reservation_in: ReservationCreate, 
+    table_id: int,
+    reservation_in: ReservationCreate,
     db: Session = Depends(get_db),
     current_user: DBUser = Depends(get_current_user),
 ):
     db_table = db.get(DBTable, table_id)
     if not db_table:
         raise HTTPException(status_code=404, detail="Столик не найден")
-    
+
     if reservation_in.guests_count > db_table.capacity:
         raise HTTPException(
-            status_code=409, 
-            detail=f"Гостей больше, чем вместимость столика. Вместимость столика: {db_table.capacity}"
+            status_code=409,
+            detail=f"Гостей больше, чем вместимость столика. Вместимость столика: {db_table.capacity}",
         )
-    
+
     duration = timedelta(hours=2)
     new_start = reservation_in.date_time
     new_end = new_start + duration
@@ -318,15 +396,14 @@ def create_reservation(
     overlap_stmt = select(DBReservation).where(
         DBReservation.table_id == table_id,
         DBReservation.date_time < new_end,
-        DBReservation.date_time > (new_start - duration)
+        DBReservation.date_time > (new_start - duration),
     )
-    
+
     overlapping_reservation = db.execute(overlap_stmt).first()
-    
     if overlapping_reservation:
         raise HTTPException(
-            status_code=409, 
-            detail="Столик уже забронирован на это время. Выберите другое время."
+            status_code=409,
+            detail="Столик уже забронирован на это время. Выберите другое время.",
         )
 
     new_reservation = DBReservation(
@@ -338,19 +415,48 @@ def create_reservation(
     )
 
     db.add(new_reservation)
+    db.flush()
+
+    try:
+        notify_reports_service(
+            {
+                "reservation_id": new_reservation.id,
+                "table_id": table_id,
+                "guest_name": new_reservation.guest_name,
+                "guests_count": new_reservation.guests_count,
+                "date_time": new_reservation.date_time.isoformat(),
+            }
+        )
+    except RuntimeError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Сервис отчётов недоступен",
+        ) from exc
+
     db.commit()
     db.refresh(new_reservation)
+
+    invalidate_stats_cache()
+    publish_reservation_event(
+        {
+            "event": "reservation.created",
+            "reservation_id": new_reservation.id,
+            "table_id": table_id,
+            "guest_name": new_reservation.guest_name,
+        }
+    )
+
     return new_reservation
 
-# Удалить бронь по её ID
+
 @app.delete("/api/reservations/{reservation_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_reservation(
-    reservation_id: int, 
+    reservation_id: int,
     db: Session = Depends(get_db),
     current_user: DBUser = Depends(get_current_user),
 ):
     db_reservation = db.get(DBReservation, reservation_id)
-    
     if not db_reservation:
         raise HTTPException(status_code=404, detail="Бронь не найдена")
 
@@ -359,20 +465,44 @@ def delete_reservation(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Нет прав на удаление чужой брони",
         )
-    
+
     db.delete(db_reservation)
     db.commit()
+    invalidate_stats_cache()
 
-# Получить статистику бронирований по дням недели
+
 @app.get("/api/reservations/stats")
 def get_reservations_stats(db: Session = Depends(get_db)):
-    day_of_week = func.extract('isodow', DBReservation.date_time)
-    
-    stmt = select(
-        day_of_week.label('day'),
-        func.count(DBReservation.id).label('count')
-    ).group_by(day_of_week)
-    
-    result = db.execute(stmt).all()
+    client = get_redis_client()
+    if client is not None:
+        try:
+            cached = client.get(STATS_CACHE_KEY)
+            if cached is not None:
+                return JSONResponse(
+                    content=json.loads(cached),
+                    headers={"X-Cache": "HIT"},
+                )
+        except Exception:
+            pass
 
-    return [{"day_of_week": int(row.day), "total_reservations": row.count} for row in result]
+    day_of_week = func.extract("isodow", DBReservation.date_time)
+    stmt = (
+        select(
+            day_of_week.label("day"),
+            func.count(DBReservation.id).label("count"),
+        )
+        .group_by(day_of_week)
+    )
+    result = db.execute(stmt).all()
+    payload = [
+        {"day_of_week": int(row.day), "total_reservations": row.count}
+        for row in result
+    ]
+
+    if client is not None:
+        try:
+            client.setex(STATS_CACHE_KEY, CACHE_TTL_SECONDS, json.dumps(payload))
+        except Exception:
+            pass
+
+    return JSONResponse(content=payload, headers={"X-Cache": "MISS"})
